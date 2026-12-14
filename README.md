@@ -1,3 +1,94 @@
+# ☀️ Sunshine – Çözünürlük Eşleme Fork'u
+
+> Bu depo, [SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine) projesinin bir fork'udur.
+> Ders projesi kapsamında Sunshine'daki **çözünürlük problemi** ve **masaüstü arayüz (GUI) eksikliği** üzerine geliştirilmiştir.
+> Değişiklikler [`feature/resolution-matching`](https://github.com/sinemkent/Sunshine/tree/feature/resolution-matching) dalındadır.
+> Orijinal projenin README'si bu bölümün altında değiştirilmeden yer almaktadır.
+
+## 🔍 Sorun
+
+Moonlight ile telefondan bağlanıldığında bilgisayar ekranı (16:9) ile telefon ekranı (iPhone'da ~19.5:9) aynı oranda olmadığı için görüntüde **siyah kenarlar** oluşur.
+
+![Önce: telefonda sağda ve solda siyah kenarlar](docs/fork/01-once-siyah-kenarlar.jpg)
+
+Kaynak kod incelendiğinde (`src/config.cpp`, `src/display_device.cpp`) Sunshine'da sunucu ekranını istemcinin çözünürlüğüne çeken bir özelliğin **zaten bulunduğu**, ancak pratikte kullanılamadığı görüldü:
+
+1. **Varsayılan olarak kapalı:** `dd_configuration_option` ayarı `disabled` olarak başlıyor.
+2. **Gizli ve çok adımlı:** Web arayüzünde *Configuration → Audio/Video → Advanced display device options* altında iki ayar değiştirilip **Apply** denmesi gerekiyor. Apply, Sunshine'ı yeniden başlatıyor.
+3. **İstemci tarafı şartı:** Moonlight'ta *Optimize game settings* açık değilse çözünürlük hiç değiştirilmiyor.
+4. **Sessiz hata:** Bu durumda kullanıcıya hiçbir şey gösterilmiyor; tek iz, kayıt dosyasındaki bir `Warning` satırı.
+
+Yani kullanıcı siyah kenarları görüyor ama **nedenini ve çözümünü öğrenemiyor**.
+
+## ✅ Çözüm: Sistem tepsisinde "Resolution Matching" menüsü
+
+Sunshine'ın sistem tepsisi simgesine (saatin yanı) yeni bir alt menü eklendi:
+
+| Öğe | Ne yapar? |
+|---|---|
+| **Match client resolution** (onay kutusu) | Çözünürlük eşlemeyi tek tıkla açar/kapatır. Ayar anında geçerli olur ve `sunshine.conf` dosyasına kaydedilir. **Yeniden başlatma gerekmez.** |
+| **Last client** | Son bağlanan cihazın istediği çözünürlük (ör. `2532x1170`) |
+| **Status** | Ekranın değiştirilip değiştirilmediği ve değiştirilmediyse nedeni |
+| **Restore original display** | Ekranı yayından önceki ayarlarına döndürür (Sunshine beklenmedik kapandığında işe yarar) |
+
+Ek olarak, eşleme açıkken Moonlight'ta *Optimize game settings* kapalıysa veya Windows istenen çözünürlüğü reddederse kullanıcıya **Windows bildirimi** gösterilir. Bildirim, yayın başladığında gösterilen *Stream Started* bildirimi tarafından ezilmeyecek şekilde tasarlandı.
+
+### Sonrası
+
+| Tepsi menüsü | Bağlantı sonrası durum |
+|---|---|
+| ![Tepsi menüsü](docs/fork/02-tepsi-menusu.png) | ![Durum satırları](docs/fork/03-durum-satirlari.png) |
+
+**Uyarı bildirimi** (Moonlight'ta *Optimize game settings* kapalıyken):
+
+![Uyarı bildirimi](docs/fork/04-uyari-bildirimi.png)
+
+**Kayıt dosyası:** Bağlantı kesilince ekran otomatik geri alınıyor; menüden kapatıp açınca ayar anında kaydediliyor:
+
+![Kayıt satırları](docs/fork/05-kayit-ac-kapat.png)
+
+## 🛠️ Teknik ayrıntılar
+
+| Dosya | Değişiklik |
+|---|---|
+| `src/system_tray.cpp`, `src/system_tray.h` | Alt menü, durum satırları, bildirimler; `update_tray_resolution_request()` ve `update_tray_resolution_result()` fonksiyonları |
+| `src/display_device.cpp` | İstemci bağlandığında istenen çözünürlüğü ve ekran değişikliğinin sonucunu tepsiye bildirir |
+| `src/config.cpp`, `src/config.h` | `set_config_option()`: Ayar dosyasındaki tek bir satırı, diğer satırları ve yorumları bozmadan günceller |
+
+Geliştirme sırasında dikkat edilen noktalar:
+
+- **Qt menüsünün kendi tıklaması sırasında yeniden oluşturulması** silinmiş bir menü öğesine erişime yol açabileceği için, onay kutusu tıklandıktan sonraki menü güncellemesi kısa ömürlü bir iş parçacığına (thread) taşındı. Böylece güncelleme, Qt tıklama işlemini bitirdikten sonra uygulanıyor.
+- **Kilitlenmeyi (deadlock) önlemek için** "Restore original display", ekran ayarı işçisini beklerken tepsi iş parçacığını bloke etmeyecek şekilde arka planda çalıştırılıyor.
+- Tray C API'si ham `const char *` işaretçileri tuttuğu için menü metinleri kalıcı (`static`) depolarda saklanıyor.
+- Ekran ayarları yalnızca Windows'ta desteklendiği için menü yalnızca Windows derlemelerinde görünüyor.
+
+## 🧪 Nasıl test edilir?
+
+1. Sunshine'ı çalıştırın, tepsi simgesine sağ tıklayıp **Resolution Matching → Match client resolution**'ı işaretleyin.
+2. Moonlight'ta *Optimize game settings*'i açın, çözünürlüğü **Full** seçip **Desktop**'a bağlanın → menüde `Status: display set to …` görünür, siyah kenarlar kaybolur.
+3. *Optimize game settings*'i kapatıp tekrar bağlanın → "Resolution was not changed" bildirimi görünür.
+4. Onay kutusunu kapatıp açın → kayıt dosyasında `Saved config option 'dd_resolution_option'` satırları görünür.
+
+Test ortamı: Windows 11, Intel UHD Graphics, 1920x1080 @ 144 Hz dizüstü ekranı; istemci: iPhone (Moonlight, 2532x1170).
+
+## 🧱 Windows'ta derleme notları
+
+[Resmi derleme talimatlarına](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2building.html) ek olarak MSYS2 UCRT64 ortamında karşılaşılan sorunlar ve çözümleri:
+
+| Sorun | Çözüm |
+|---|---|
+| `libtiff-4` bulunamadı | `pacman -S mingw-w64-ucrt-x86_64-libtiff` |
+| Statik Qt'de `Qt6Gui` / `Widgets` bulunamadı | `qt6-base` ve `qt6-svg` paketlerini kurup `-DSUNSHINE_USE_STATIC_QT=OFF` ile yapılandırmak |
+| FFmpeg arşivi indirilirken zaman aşımı | Arşivi tarayıcıyla indirip `build/_deps/ffmpeg-<sürüm>/` klasörüne koymak |
+| npm `ECONNRESET` | `npm config set fetch-retries 5` ve daha uzun `fetch-timeout` değerleri |
+| `assets/apps.json` bulunamadı | `sunshine.exe`'yi `build` klasörünün içinden çalıştırmak |
+
+---
+
+<sub>Aşağıdaki içerik orijinal Sunshine projesine aittir. Proje [GPL-3.0](LICENSE) lisanslıdır; bu fork da aynı lisans altındadır.</sub>
+
+---
+
 <div align="center">
   <img
     src="sunshine.svg"
