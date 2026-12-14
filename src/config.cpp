@@ -1061,6 +1061,51 @@ namespace config {
     return true;
   }
 
+  bool set_config_option(const std::string_view name, const std::string_view value) {
+    const auto file_content = file_handler::read_file(sunshine.config_file.c_str());
+    const std::string option_name {name};
+
+    std::string new_content;
+    bool replaced = false;
+    std::size_t pos = 0;
+    while (pos < file_content.size()) {
+      auto endl = file_content.find('\n', pos);
+      if (endl == std::string::npos) {
+        endl = file_content.size();
+      }
+
+      std::string line = file_content.substr(pos, endl - pos);
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      pos = endl + 1;
+
+      // Reuse the regular parser so comments and formatting rules stay identical.
+      if (parse_config(line).contains(option_name)) {
+        if (!replaced) {
+          new_content += std::format("{} = {}\n", name, value);
+          replaced = true;
+        }
+        continue;
+      }
+
+      new_content += line;
+      new_content += '\n';
+    }
+
+    if (!replaced) {
+      new_content += std::format("{} = {}\n", name, value);
+    }
+
+    if (file_handler::write_file(sunshine.config_file.c_str(), new_content) != 0) {
+      BOOST_LOG(warning) << "Failed to save config option '"sv << name << "'"sv;
+      return false;
+    }
+
+    BOOST_LOG(info) << "Saved config option '"sv << name << "' = "sv << value;
+    return true;
+  }
+
   bool select_all_gamepad_drivers_if_licensed(const bool virtualhid_licensed) {
     if (!virtualhid_licensed || !input.gamepad_driver.empty() || !persist_config_option_if_missing("gamepad_driver", GAMEPAD_DRIVER_ALL)) {
       return false;

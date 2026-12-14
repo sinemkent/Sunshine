@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -27,6 +28,9 @@
 #include "audio.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+  #include "system_tray.h"
+#endif
 
 // platform-specific includes
 #ifdef _WIN32
@@ -950,6 +954,19 @@ namespace display_device {
   }
 
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+#if defined(_WIN32) && defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+    {
+      // Show what the client asked for in the tray, and warn early when Moonlight's
+      // "Optimize game settings" is off, since the resolution cannot be changed then.
+      using dd_t = config::video_t::dd_t;
+      const bool matching_enabled {
+        video_config.dd.configuration_option != dd_t::config_option_e::disabled &&
+        video_config.dd.resolution_option == dd_t::resolution_option_e::automatic
+      };
+      system_tray::update_tray_resolution_request(session.width, session.height, session.enable_sops, matching_enabled);
+    }
+#endif
+
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
       configure_display(*parsed_config);
@@ -992,6 +1009,14 @@ namespace display_device {
       }
 
       if (result != ApiTemporarilyUnavailable) {
+#if defined(_WIN32) && defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+        if (config.m_resolution) {
+          system_tray::update_tray_resolution_result(
+            result == Ok,
+            std::format("{}x{}", config.m_resolution->m_width, config.m_resolution->m_height)
+          );
+        }
+#endif
         stop_token.requestStop();
       }
     },

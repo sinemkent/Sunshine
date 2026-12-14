@@ -69,6 +69,42 @@ namespace system_tray {
   void tray_reset_display_device_config_cb([[maybe_unused]] struct tray_menu *item);
 
   /**
+   * @brief Callback for turning automatic client resolution matching on or off.
+   *
+   * The new state is applied immediately in memory and saved to the configuration file,
+   * so it is used for the next client connection without restarting Sunshine.
+   * @param item The tray menu item.
+   */
+  void tray_resolution_matching_cb([[maybe_unused]] struct tray_menu *item);
+
+  /**
+   * @brief Callback for restoring the display settings that were active before streaming.
+   * @param item The tray menu item.
+   */
+  void tray_restore_display_cb([[maybe_unused]] struct tray_menu *item);
+
+  /**
+   * @brief Show the resolution requested by a connecting client in the tray menu.
+   *
+   * Spawns a notification when matching is on but Moonlight's "Optimize game settings" is off,
+   * because Sunshine cannot change the resolution in that case.
+   * @param width Width requested by the client.
+   * @param height Height requested by the client.
+   * @param optimize_game_settings Whether "Optimize game settings" is enabled on the client.
+   * @param matching_enabled Whether Sunshine is configured to match the client resolution.
+   */
+  void update_tray_resolution_request(int width, int height, bool optimize_game_settings, bool matching_enabled);
+
+  /**
+   * @brief Show the outcome of a display resolution change in the tray menu.
+   *
+   * Spawns a notification when the display rejected the requested resolution.
+   * @param success Whether the display configuration was applied.
+   * @param resolution Human readable resolution, for example "2532x1170".
+   */
+  void update_tray_resolution_result(bool success, std::string_view resolution);
+
+  /**
    * @brief Callback for restarting Sunshine from the system tray.
    * @param item The tray menu item.
    */

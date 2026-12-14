@@ -458,6 +458,19 @@ namespace config {
   bool persist_config_option_if_missing(std::string_view name, std::string_view value);
 
   /**
+   * @brief Create or replace a single option in the Sunshine configuration file.
+   *
+   * Lines for other options, comments and blank lines are kept as they are. If the option
+   * already exists, its first line is replaced and any duplicate lines are removed; otherwise
+   * the option is appended to the end of the file.
+   *
+   * @param name Configuration option name.
+   * @param value Configuration option value.
+   * @return True when the file was written successfully; otherwise, false.
+   */
+  bool set_config_option(std::string_view name, std::string_view value);
+
+  /**
    * @brief Select all available gamepad drivers when a licensed user has not made a choice.
    *
    * @param virtualhid_licensed Whether Virtual HID Driver has an active machine license.

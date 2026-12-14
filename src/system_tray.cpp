@@ -300,6 +300,84 @@ namespace system_tray {
   }
   #endif
 
+  namespace {
+    /**
+     * @brief Access the text shown in the disabled status lines of the resolution menu.
+     *
+     * The tray C API keeps raw `const char *` pointers, so the strings must outlive the menu.
+     *
+     * @return Persistent storage for the "last client" and "status" lines.
+     */
+    std::array<std::string, 2> &resolution_status_text_storage() {
+      static std::array<std::string, 2> text {"Last client: none yet", "Status: waiting for a client"};
+      return text;
+    }
+
+    /**
+     * @brief Access the text used for resolution matching notifications.
+     *
+     * @return Persistent notification text storage.
+     */
+    std::string &resolution_notification_text_storage() {
+      static std::string text;
+      return text;
+    }
+
+    /**
+     * @brief Access the resolution warning that still has to be shown when the stream starts.
+     *
+     * Windows only shows one notification per application at a time and the "Stream Started"
+     * notification follows a few seconds after the display is configured, so a warning shown
+     * earlier would be replaced. The warning is therefore repeated in the stream notification.
+     *
+     * @return Pending warning text, or an empty string when there is nothing to report.
+     */
+    std::string &pending_resolution_warning() {
+      static std::string text;
+      return text;
+    }
+
+    /**
+     * @brief Check whether automatic client resolution matching is currently active.
+     *
+     * Matching needs both the display device configuration and the automatic resolution option.
+     *
+     * @return True when Sunshine will try to change the display to the client's resolution.
+     */
+    bool resolution_matching_enabled() {
+      using dd_t = config::video_t::dd_t;
+      return config::video.dd.configuration_option != dd_t::config_option_e::disabled &&
+             config::video.dd.resolution_option == dd_t::resolution_option_e::automatic;
+    }
+
+    /**
+     * @brief Persistent "Resolution Matching" submenu referenced by the tray menu.
+     *
+     * This is a plain static array (not a function result) so its address is a constant
+     * that can be used inside the tray menu initializer below.
+     */
+    std::array<struct tray_menu, 7> resolution_menu {{
+      {.text = "Match client resolution", .checkbox = 1, .cb = tray_resolution_matching_cb},
+      {.text = "-"},
+      {.text = "Last client: none yet", .disabled = 1},
+      {.text = "Status: waiting for a client", .disabled = 1},
+      {.text = "-"},
+      {.text = "Restore original display", .cb = tray_restore_display_cb},
+      {.text = nullptr}
+    }};
+
+    /**
+     * @brief Copy the current resolution matching state into the submenu items.
+     */
+    void refresh_resolution_menu() {
+      auto &menu = resolution_menu;
+      const auto &text = resolution_status_text_storage();
+      menu[0].checked = resolution_matching_enabled() ? 1 : 0;
+      menu[2].text = text[0].c_str();
+      menu[3].text = text[1].c_str();
+    }
+  }  // namespace
+
   // Tray menu
   static struct tray tray = {
     .icon = TRAY_ICON,
@@ -312,6 +390,11 @@ namespace system_tray {
         // Tray menu labels currently use the project's English source strings.
         {.text = "Open Sunshine", .cb = tray_open_ui_cb},
         {.text = "-"},
+  // Display device settings (and therefore resolution matching) are only supported on Windows
+  #ifdef _WIN32
+        {.text = "Resolution Matching", .submenu = resolution_menu.data()},
+        {.text = "-"},
+  #endif
   #if defined(_WIN32) || defined(__APPLE__)
         {.text = "Virtual HID Broker", .submenu = virtualhid_license_menu.data()},
         {.text = "-"},
@@ -341,6 +424,47 @@ namespace system_tray {
     .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING},
   #endif
   };
+
+  // Defined further below, next to the other functions that update the tray from worker threads.
+  static void set_resolution_status(std::string status, std::string_view notification_title, std::string notification_text);
+
+  void tray_resolution_matching_cb([[maybe_unused]] struct tray_menu *item) {
+    using dd_t = config::video_t::dd_t;
+
+    std::string status;
+    if (resolution_matching_enabled()) {
+      BOOST_LOG(info) << "Disabling client resolution matching from system tray"sv;
+      config::video.dd.resolution_option = dd_t::resolution_option_e::disabled;
+      std::ignore = config::set_config_option("dd_resolution_option", "disabled");
+      status = "Status: matching is off";
+    } else {
+      BOOST_LOG(info) << "Enabling client resolution matching from system tray"sv;
+      if (config::video.dd.configuration_option == dd_t::config_option_e::disabled) {
+        config::video.dd.configuration_option = dd_t::config_option_e::ensure_active;
+        std::ignore = config::set_config_option("dd_configuration_option", "ensure_active");
+      }
+      config::video.dd.resolution_option = dd_t::resolution_option_e::automatic;
+      std::ignore = config::set_config_option("dd_resolution_option", "auto");
+      status = "Status: on, applies to the next connection";
+    }
+
+    // This callback runs while Qt is still handling the click on the menu item. Rebuilding
+    // the menu right now would delete that item under Qt's feet, so the refresh is done from
+    // a short-lived thread; Qt then applies it after this callback has returned.
+    std::thread([status = std::move(status)]() mutable {
+      set_resolution_status(std::move(status), {}, {});
+    }).detach();
+  }
+
+  void tray_restore_display_cb([[maybe_unused]] struct tray_menu *item) {
+    BOOST_LOG(info) << "Restoring original display settings from system tray"sv;
+
+    // Reverting may wait for the display device worker, which can itself be waiting
+    // for the tray thread. Run it in the background to keep the tray responsive.
+    std::thread([]() {
+      display_device::revert_configuration();
+    }).detach();
+  }
 
   #ifdef SUNSHINE_TESTS
   const struct tray &tray_data_for_testing() {
@@ -824,6 +948,7 @@ namespace system_tray {
       if (stop_token.stop_requested()) {
         return 1;
       }
+      refresh_resolution_menu();
   #ifdef __APPLE__
       const int result = tray_init_with_options(&tray, TRAY_OPTION_TEMPLATE_ICON);
   #else
@@ -902,6 +1027,16 @@ namespace system_tray {
     tray.notification_text = msg.c_str();
     tray.tooltip = msg.c_str();
     tray.notification_icon = notification_icon_path(2);
+
+    // Show a pending resolution warning instead of the plain "Stream Started" text,
+    // otherwise this notification would hide the warning.
+    if (auto &warning = pending_resolution_warning(); !warning.empty()) {
+      static std::string warning_text;
+      warning_text = std::move(warning);
+      warning.clear();
+      tray.notification_title = "Stream started, resolution not changed";
+      tray.notification_text = warning_text.c_str();
+    }
     tray_update(&tray);
   }
 
@@ -970,6 +1105,78 @@ namespace system_tray {
       launch_ui("/pin");
     };
     tray_update(&tray);
+  }
+
+  /**
+   * @brief Update the resolution menu text and optionally show a notification.
+   *
+   * @param status New text for the status line.
+   * @param notification_title Notification title, or empty to skip the notification.
+   * @param notification_text Notification body.
+   */
+  static void set_resolution_status(std::string status, const std::string_view notification_title, std::string notification_text) {
+    const std::scoped_lock lock(tray_state_mutex());
+    resolution_status_text_storage()[1] = std::move(status);
+    refresh_resolution_menu();
+    if (!tray_initialized_state().load()) {
+      return;
+    }
+
+    tray.notification_title = nullptr;
+    tray.notification_text = nullptr;
+    tray.notification_cb = nullptr;
+    tray.notification_icon = nullptr;
+    tray_update(&tray);
+
+    if (notification_title.empty()) {
+      pending_resolution_warning().clear();
+      return;
+    }
+
+    pending_resolution_warning() = notification_text;
+    static std::string title;
+    title = notification_title;
+    resolution_notification_text_storage() = std::move(notification_text);
+    tray.notification_title = title.c_str();
+    tray.notification_text = resolution_notification_text_storage().c_str();
+    tray.notification_icon = notification_icon_path(0);
+    tray_update(&tray);
+  }
+
+  void update_tray_resolution_request(const int width, const int height, const bool optimize_game_settings, const bool matching_enabled) {
+    {
+      const std::scoped_lock lock(tray_state_mutex());
+      resolution_status_text_storage()[0] = std::format("Last client: {}x{}", width, height);
+    }
+
+    if (!matching_enabled) {
+      set_resolution_status("Status: matching is off (display not changed)", {}, {});
+      return;
+    }
+
+    if (!optimize_game_settings) {
+      set_resolution_status(
+        "Status: not applied, \"Optimize game settings\" is off in Moonlight",
+        "Resolution was not changed",
+        std::format("Turn on \"Optimize game settings\" in Moonlight so Sunshine can match your device ({}x{}).", width, height)
+      );
+      return;
+    }
+
+    set_resolution_status(std::format("Status: applying {}x{}...", width, height), {}, {});
+  }
+
+  void update_tray_resolution_result(const bool success, const std::string_view resolution) {
+    if (success) {
+      set_resolution_status(std::format("Status: display set to {}", resolution), {}, {});
+      return;
+    }
+
+    set_resolution_status(
+      std::format("Status: Windows rejected {}", resolution),
+      "Resolution could not be changed",
+      std::format("This display does not accept {}. The stream will use the current resolution.", resolution)
+    );
   }
 
   // Threading functions available on all platforms
